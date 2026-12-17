@@ -1,0 +1,36 @@
+# ==============================
+# Core LangChain Stack (0.2.x Compatible)
+# ==============================
+langchain==0.2.16
+langchain-core==0.2.43
+langchain-community==0.2.17
+langchain-text-splitters==0.2.2
+langgraph==0.2.0
+
+# ==============================
+# LLM (Google Gemini)
+# ==============================
+langchain-google-genai>=1.0.10,<3.0.0
+
+# ==============================
+# Vector Database
+# ==============================
+faiss-cpu>=1.8.0
+
+# ==============================
+# Embeddings (Google Gemini)
+# ==============================
+# Provided by langchain-google-genai above
+
+# ==============================
+# PDF / Document Processing
+# ==============================
+pypdf==4.3.1
+pytesseract==0.3.13
+pdf2image==1.17.1
+
+# ==============================
+# App Layer
+# ==============================
+streamlit==1.37.0
+python-dotenv==1.0.1
