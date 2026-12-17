@@ -4,6 +4,7 @@ import math
 import os
 import re
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
@@ -304,6 +305,41 @@ def _load_single_file(uploaded_file) -> Tuple[List[Document], str]:
     raise ValueError(f"Unsupported file format '{ext}'. Please upload PDF, DOCX, TXT, or MD files.")
 
 
+def _build_faiss_with_retry(
+    chunks: List[Document],
+    embeddings,
+    batch_size: int = 40,
+    max_retries: int = 3,
+) -> FAISS:
+    """
+    Embeds chunks in smaller batches with automatic backoff on 429 rate limits
+    (Gemini Free Tier allows 100 embed requests/minute).
+    """
+    vectorstore: Optional[FAISS] = None
+
+    for start in range(0, len(chunks), batch_size):
+        batch = chunks[start : start + batch_size]
+        for attempt in range(max_retries):
+            try:
+                if vectorstore is None:
+                    vectorstore = FAISS.from_documents(documents=batch, embedding=embeddings)
+                else:
+                    vectorstore.add_documents(batch)
+                break
+            except Exception as exc:
+                msg = str(exc)
+                is_rate_limit = "429" in msg or "ResourceExhausted" in msg or "quota" in msg.lower()
+                if not is_rate_limit or attempt == max_retries - 1:
+                    raise
+                delay_match = re.search(r"retry in (\d+(?:\.\d+)?)s", msg, re.IGNORECASE)
+                wait_sec = min(float(delay_match.group(1)) + 2.0, 65.0) if delay_match else 30.0
+                time.sleep(wait_sec)
+
+    if vectorstore is None:
+        raise ValueError("Failed to build FAISS index.")
+    return vectorstore
+
+
 def create_vectorstore(
     uploaded_files,
     embeddings=None,
@@ -351,7 +387,7 @@ def create_vectorstore(
         docs_by_file[filename] = file_text
 
     splitter = RecursiveCharacterTextSplitter(
-        chunk_size=1000,
+        chunk_size=1500,
         chunk_overlap=200,
         separators=["\n\n", "\n", ". ", " ", ""],
     )
@@ -360,10 +396,7 @@ def create_vectorstore(
     if not chunks:
         raise ValueError("No chunks created from the uploaded document(s).")
 
-    vectorstore = FAISS.from_documents(
-        documents=chunks,
-        embedding=embeddings,
-    )
+    vectorstore = _build_faiss_with_retry(chunks=chunks, embeddings=embeddings)
 
     if use_cache:
         try:

@@ -303,37 +303,48 @@ if uploaded_files:
         st.session_state.pending_prompt = None
 
     if st.session_state.rag_graph is None:
-        with st.spinner("Indexing document(s) and loading Knowledge Graph..."):
-            embeddings = load_embeddings()
-            llm = load_llm()
+        try:
+            with st.spinner("Indexing document(s) and loading Knowledge Graph..."):
+                embeddings = load_embeddings()
+                llm = load_llm()
 
-            retriever, docs_by_file, total_chunks, cache_key, from_cache = create_vectorstore(
-                uploaded_files,
-                embeddings=embeddings,
-                use_cache=True,
-            )
+                retriever, docs_by_file, total_chunks, cache_key, from_cache = create_vectorstore(
+                    uploaded_files,
+                    embeddings=embeddings,
+                    use_cache=True,
+                )
 
-            cached_meta = load_metadata_cache(cache_key) if from_cache else None
-            if cached_meta:
-                doc_brief = cached_meta.get("doc_brief")
-                graph_triples = cached_meta.get("graph_triples", [])
+                cached_meta = load_metadata_cache(cache_key) if from_cache else None
+                if cached_meta:
+                    doc_brief = cached_meta.get("doc_brief")
+                    graph_triples = cached_meta.get("graph_triples", [])
+                else:
+                    graph_triples = extract_knowledge_graph(llm, docs_by_file)
+                    doc_brief = generate_document_brief(llm, docs_by_file)
+                    save_metadata_cache(cache_key, doc_brief, graph_triples)
+
+                st.session_state.retriever = retriever
+                st.session_state.docs_by_file = docs_by_file
+                st.session_state.graph_triples = graph_triples
+                st.session_state.doc_brief = doc_brief
+                st.session_state.chunk_count = total_chunks
+                st.session_state.loaded_from_cache = from_cache
+                st.session_state.rag_graph = create_multi_agent_rag(
+                    llm=llm,
+                    retriever=retriever,
+                    docs_by_file=docs_by_file,
+                    graph_triples=graph_triples,
+                )
+        except Exception as exc:
+            err_str = str(exc)
+            if "429" in err_str or "ResourceExhausted" in err_str or "quota" in err_str.lower():
+                st.warning(
+                    "⏳ **Gemini Free Tier rate limit reached** while indexing this document. "
+                    "Please wait ~30 seconds and click **Rerun** (larger PDFs take a moment on the free tier)."
+                )
             else:
-                graph_triples = extract_knowledge_graph(llm, docs_by_file)
-                doc_brief = generate_document_brief(llm, docs_by_file)
-                save_metadata_cache(cache_key, doc_brief, graph_triples)
-
-            st.session_state.retriever = retriever
-            st.session_state.docs_by_file = docs_by_file
-            st.session_state.graph_triples = graph_triples
-            st.session_state.doc_brief = doc_brief
-            st.session_state.chunk_count = total_chunks
-            st.session_state.loaded_from_cache = from_cache
-            st.session_state.rag_graph = create_multi_agent_rag(
-                llm=llm,
-                retriever=retriever,
-                docs_by_file=docs_by_file,
-                graph_triples=graph_triples,
-            )
+                st.error(f"Could not process document: {exc}")
+            st.stop()
 
 
 # --------------------------------------------------
@@ -438,14 +449,25 @@ else:
 
                 # Live node-by-node progress via LangGraph stream
                 final_state = dict(initial_state)
-                with st.status("Working on your answer...", expanded=False) as status:
-                    for step_output in st.session_state.rag_graph.stream(initial_state):
-                        for node_name, update in step_output.items():
-                            final_state.update(update)
-                            step_label = NODE_STATUS_LABELS.get(node_name, f"Running {node_name}...")
-                            status.write(f"✓ {step_label}")
-                    total_t = round(sum(final_state.get("timings", {}).values()), 2)
-                    status.update(label=f"Done in {total_t}s", state="complete", expanded=False)
+                try:
+                    with st.status("Working on your answer...", expanded=False) as status:
+                        for step_output in st.session_state.rag_graph.stream(initial_state):
+                            for node_name, update in step_output.items():
+                                final_state.update(update)
+                                step_label = NODE_STATUS_LABELS.get(node_name, f"Running {node_name}...")
+                                status.write(f"✓ {step_label}")
+                        total_t = round(sum(final_state.get("timings", {}).values()), 2)
+                        status.update(label=f"Done in {total_t}s", state="complete", expanded=False)
+                except Exception as exc:
+                    err_str = str(exc)
+                    if "429" in err_str or "ResourceExhausted" in err_str or "quota" in err_str.lower():
+                        st.warning(
+                            "⏳ **Gemini Free Tier rate limit reached** (15 requests/min). "
+                            "Wait ~30 seconds and ask again, or switch to **⚡ Fast Mode** in the sidebar to use fewer API calls."
+                        )
+                    else:
+                        st.error(f"Error generating answer: {exc}")
+                    st.stop()
 
                 assistant_entry = {
                     "role": "assistant",
